@@ -24,6 +24,12 @@ const AUTH_FILE = 'auth.json';
 const DEFAULT_SESSION_LIMIT = 15;
 const REQUEST_TIMEOUT_MS = 60000; // 60 second timeout per request
 
+// Result type for connection requests
+type ConnectionResult = {
+  success: boolean;
+  userDeclined: boolean;
+};
+
 // Shared browser instance
 let browser: Browser | null = null;
 let context: BrowserContext | null = null;
@@ -123,6 +129,10 @@ function markRecordAsSent(records: Array<Record<string, string>>, linkedinUrl: s
   return false;
 }
 
+function removeRecord(records: Array<Record<string, string>>, linkedinUrl: string): Array<Record<string, string>> {
+  return records.filter(r => r['Person Linkedin Url'] !== linkedinUrl);
+}
+
 function getUnprocessedRecords(sessionLimit: number = DEFAULT_SESSION_LIMIT): Array<Record<string, string>> {
   const records = readCSV();
   return records
@@ -143,12 +153,12 @@ async function getConnectionNote(profileUrl: string): Promise<string> {
 
   const firstName = contact?.['First Name'] || 'there';
   
-  const message = `Hey ${firstName} — I run AI workshops in San Diego and I'm hosting one in February focused on helping non-developers get comfortable with Claude Code.\n\nThought I'd reach out in case it's interesting.\n\nhttps://eventship.com/event/claude-code-for-non-coders\n\nIf not, all good — happy to stay connected.\n\n-Max`;
+  const message = `Hey ${firstName} — I run AI workshops in San Diego and I'm hosting one in February focused on helping non-developers leverage Claude Code.\n\nThought I'd reach out in case it's interesting.\n\nhttps://eventship.com/event/claude-code-for-non-coders\n\nIf not, all good — happy to stay connected.\n\n-Max`;
   
   return message;
 }
 
-async function sendConnectionRequestImpl(profileUrl: string, note: string = '', firstName: string = '', lastName: string = ''): Promise<boolean> {
+async function sendConnectionRequestImpl(profileUrl: string, note: string = '', firstName: string = '', lastName: string = ''): Promise<ConnectionResult> {
    // Use pre-canned message
    let finalNote = note;
    if (!note) {
@@ -193,14 +203,14 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
     const messageButton = page.getByRole('button', { name: 'Message', exact: true });
     if (await messageButton.isVisible({ timeout: 2000 }).catch(() => false)) {
       console.log('[*] Already connected to this person, skipping...');
-      return true;
+      return { success: true, userDeclined: false };
     }
 
     // Check for "Connected" text or "1st" degree indicator
     const connectedIndicator = page.locator('text=/Connected|1st/i').first();
     if (await connectedIndicator.isVisible({ timeout: 2000 }).catch(() => false)) {
       console.log('[*] Already connected to this person (found connection indicator), skipping...');
-      return true;
+      return { success: true, userDeclined: false };
     }
 
     // Check for pending connection request indicators
@@ -210,14 +220,21 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
     const pendingButton = page.getByRole('button', { name: 'Pending', exact: true });
     if (await pendingButton.isVisible({ timeout: 2000 }).catch(() => false)) {
       console.log('[*] Connection request already pending, skipping...');
-      return true;
+      return { success: true, userDeclined: false };
     }
 
     // Check for "Invitation sent" text
     const invitationSentText = page.getByText(/Invitation sent/i);
     if (await invitationSentText.isVisible({ timeout: 2000 }).catch(() => false)) {
       console.log('[*] Connection request already pending, skipping...');
-      return true;
+      return { success: true, userDeclined: false };
+    }
+
+    // Ask user whether to connect
+    const connectAnswer = await askUser(`Do you want to connect with ${firstName} ${lastName}? (y/n): `);
+    if (connectAnswer !== 'y' && connectAnswer !== 'yes') {
+      console.log('[*] User declined to connect, removing record from CSV...');
+      return { success: false, userDeclined: true };
     }
 
     // Ask user whether to send a note
@@ -251,7 +268,7 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
 
       if (!(await moreButton.isVisible({ timeout: 2000 }).catch(() => false))) {
         console.log('[!] More actions button not found');
-        return false;
+        return { success: false, userDeclined: false };
       }
 
       await moreButton.click();
@@ -265,7 +282,7 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
       if (await withdrawButton.isVisible({ timeout: 2000 }).catch(() => false)) {
         console.log('[*] Connection request already pending, skipping...');
         await page.keyboard.press('Escape');
-        return true;
+        return { success: true, userDeclined: false };
       }
 
       // Look for Connect button in dropdown - try multiple patterns
@@ -284,7 +301,7 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
       if (!(await connectButton.isVisible({ timeout: 2000 }).catch(() => false))) {
         console.log('[!] Connect button not found in dropdown, skipping profile');
         await page.keyboard.press('Escape');
-        return false;
+        return { success: false, userDeclined: false };
       }
 
       const buttonText = await connectButton.textContent();
@@ -313,7 +330,7 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
         await sendWithoutNoteButton.click();
         await randomDelay(2000, 3000);
         console.log('[+] Connection request sent without note!');
-        return true;
+        return { success: true, userDeclined: false };
       } else {
         console.log('[!] "Send without a note" button not found');
       }
@@ -396,17 +413,17 @@ async function sendConnectionRequestImpl(profileUrl: string, note: string = '', 
     
     await randomDelay(2000, 3000);
     console.log('[+] Connection request sent!');
-    return true;
+    return { success: true, userDeclined: false };
 
   } catch (error) {
     console.error('[!] Error:', error instanceof Error ? error.message : 'Unknown error');
-    return false;
+    return { success: false, userDeclined: false };
   } finally {
     await page.close();
   }
 }
 
-async function sendConnectionRequest(profileUrl: string, note: string = '', firstName: string = '', lastName: string = ''): Promise<boolean> {
+async function sendConnectionRequest(profileUrl: string, note: string = '', firstName: string = '', lastName: string = ''): Promise<ConnectionResult> {
   try {
     return await withTimeout(
       sendConnectionRequestImpl(profileUrl, note, firstName, lastName),
@@ -415,7 +432,7 @@ async function sendConnectionRequest(profileUrl: string, note: string = '', firs
     );
   } catch (error) {
     console.error('[!] Request failed:', error instanceof Error ? error.message : 'Unknown error');
-    return false;
+    return { success: false, userDeclined: false };
   }
 }
 
@@ -449,8 +466,13 @@ async function main() {
       const lastName = contact?.['Last Name'] || '';
 
       console.log(`[*] Sending request to: ${profileUrl}`);
-      const success = await sendConnectionRequest(profileUrl, '', firstName, lastName);
-      if (success) {
+      const result = await sendConnectionRequest(profileUrl, '', firstName, lastName);
+      if (result.userDeclined) {
+        const allRecords = readCSV();
+        const updatedRecords = removeRecord(allRecords, profileUrl);
+        writeCSV(updatedRecords);
+        console.log('[*] Record removed from CSV');
+      } else if (result.success) {
         const allRecords = readCSV();
         markRecordAsSent(allRecords, profileUrl);
         writeCSV(allRecords);
@@ -484,9 +506,14 @@ async function main() {
         console.log(`\n[*] Processing ${processedCount + 1}/${records.length}: ${firstName} ${lastName}`);
         console.log(`    Profile: ${profileUrl}`);
 
-        const success = await sendConnectionRequest(profileUrl, '', firstName, lastName);
+        const result = await sendConnectionRequest(profileUrl, '', firstName, lastName);
 
-        if (success) {
+        if (result.userDeclined) {
+          const allRecords = readCSV();
+          const updatedRecords = removeRecord(allRecords, profileUrl);
+          writeCSV(updatedRecords);
+          console.log(`[*] Record removed from CSV`);
+        } else if (result.success) {
           const allRecords = readCSV();
           markRecordAsSent(allRecords, profileUrl);
           writeCSV(allRecords);
