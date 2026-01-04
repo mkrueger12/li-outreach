@@ -1,0 +1,20 @@
+{
+  "name": "li-outreach",
+  "version": "1.0.0",
+  "description": "LinkedIn connection request automation",
+  "main": "send-connection.ts",
+  "scripts": {
+    "start": "bun send-connection.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^0.0.47",
+    "ai": "^3.3.0",
+    "csv-parse": "^5.5.6",
+    "dotenv": "^16.0.0",
+    "playwright": "^1.57.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3",
+    "@types/node": "^20.10.0"
+  }
+}
